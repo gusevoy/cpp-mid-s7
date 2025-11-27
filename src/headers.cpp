@@ -1,6 +1,7 @@
 #include "headers.h"
 
 #include <algorithm>
+#include <generator>
 #include <iterator>
 #include <optional>
 #include <ranges>
@@ -27,30 +28,7 @@ std::string_view trim_spaces(std::string_view line) {
     return std::string_view{front, back};
 };
 
-std::optional<std::string_view> get_header(std::string_view header_name, std::string_view req) {
-    auto begin_pos = req.find(header_name);
-    if (begin_pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    begin_pos = req.find(HEADER_SEPARATOR, begin_pos);
-    if (begin_pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    auto end_pos = begin_pos + HEADER_SEPARATOR.size();
-    end_pos = req.find(HEADERS_DELIMITER, end_pos);
-    if (end_pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    return trim_spaces(req.substr(begin_pos, end_pos));
-}
-
-}  // namespace
-
-using Callback = std::function<void(std::string_view, std::string_view)>;
-
-void iterHeaders(std::string_view req, Callback&& callback) {
-    // code here
-
+std::generator<std::pair<std::string_view, std::string_view>> header_parser(std::string_view req) {
     // clang-format off
     auto header_lines = req
         | std::views::split(HEADERS_DELIMITER)
@@ -65,26 +43,62 @@ void iterHeaders(std::string_view req, Callback&& callback) {
         size_t pos = line.find(HEADER_SEPARATOR);
         if (pos == std::string_view::npos)
             continue;
-        std::string_view header = line.substr(0, pos);
-        std::string_view value = line.substr(pos + HEADER_SEPARATOR.size());
-        callback(trim_spaces(header), trim_spaces(value));
+        std::string_view header = trim_spaces(line.substr(0, pos));
+        std::string_view value = trim_spaces(line.substr(pos + HEADER_SEPARATOR.size()));
+        co_yield {header, value};
+    }
+}
+
+}  // namespace
+
+using Callback = std::function<void(std::string_view, std::string_view)>;
+
+void iterHeaders(std::string_view req, Callback&& callback) {
+    // code here
+    auto headers = header_parser(req);
+    for (auto header : headers) {
+        callback(header.first, header.second);
     }
 }
 
 std::pair<std::string, std::string> findHostPort(std::string_view req) {
     // code here
-    auto host = get_header(HOST_HEADER, req);
-    if (!host.has_value()) {
+    std::string_view host{};
+    auto headers = header_parser(req);
+    for (auto header : headers) {
+        if (header.first == HOST_HEADER) {
+            host = header.second;
+            break;
+        }
+    }
+    if (host.empty()) {
         return {"", ""};
     }
-    auto pos = host->find(PORT_SEPARATOR);
+    auto pos = host.find(PORT_SEPARATOR);
     if (pos == std::string_view::npos) {
-        return {std::string{host.value()}, "80"};
+        return {std::string{host}, "80"};
     }
-    return {std::string{host->substr(0, pos)}, std::string{host->substr(pos + PORT_SEPARATOR.size())}};
+    return {std::string{host.substr(0, pos)}, std::string{host.substr(pos + PORT_SEPARATOR.size())}};
 }
 
 std::optional<size_t> findContentLength(std::string_view rsp) {
     // code here
-    auto content_length = get_header(HOST_HEADER, rsp);
+    std::string_view content_length_sv{};
+    auto headers = header_parser(rsp);
+    for (auto header : headers) {
+        if (header.first == CONTENTLENGTH_HEADER) {
+            content_length_sv = header.second;
+            break;
+        }
+    }
+    if (content_length_sv.empty()) {
+        return std::nullopt;
+    }
+    size_t length{};
+    auto result =
+        std::from_chars(content_length_sv.data(), content_length_sv.data() + content_length_sv.size(), length);
+    if (result.ec == std::errc()) {
+        return length;
+    }
+    return std::nullopt;
 }
